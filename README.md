@@ -276,7 +276,7 @@ supervise = false
 This host-wide setting enables web access automatically for every project,
 including newly annexed projects. `carthage up` starts the router, Ostraka web
 listener in the `web-access` tmux window. The tunnel runs in a separate
-`carthage-frpc` service using `fatedier/frpc:v0.71.1`, with a read-only filesystem,
+`carthage-frpc` service using `fatedier/frpc:v0.72.1`, with a read-only filesystem,
 no Linux capabilities, and no project or agent credential mounts. Only that
 service receives the tunnel token. It reaches the development router through a
 shared Unix socket; no host port is required. Use `docker logs` for tunnel logs.

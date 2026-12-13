@@ -78,7 +78,7 @@ class WebAccess:
         config_hash = hashlib.sha256(json.dumps(self.frpc_config(slug), sort_keys=True).encode()).hexdigest()
         token_stat = Path(self.token_file).stat()
         return {"carthage-frpc": {
-            "image": "fatedier/frpc:v0.71.1",
+            "image": "fatedier/frpc:v0.72.1",
             "command": ["-c", "/etc/frp/frpc.json"],
             "user": f"{uid}:{gid}",
             "depends_on": [service],
