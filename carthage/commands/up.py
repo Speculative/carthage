@@ -239,6 +239,7 @@ def up(force_rebuild: bool, offline: bool, no_host_ports: bool, port_overrides: 
     cfg.host_state_dir.mkdir(parents=True, exist_ok=True)
     for profile in agent_profiles_for(personal.config.agents.installed):
         cfg.agent_state_dir(profile.kind).mkdir(parents=True, exist_ok=True)
+        profile.seed_files(cfg.agent_state_dir(profile.kind))
 
     if personal.config.web and "web" not in cfg.personal_disabled:
         personal.config.web.prepare(cfg.project_slug)

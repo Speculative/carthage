@@ -113,7 +113,7 @@ def test_personal_compose_override_adds_mounts_and_environment(tmp_path):
         },
         {
             "type": "bind",
-            "source": "${HOME}/.claude.json",
+            "source": str(cfg.agent_state_dir("claude").parent / "claude-seeded" / ".claude.json"),
             "target": "/home/carthage/.claude.json",
             "read_only": False,
         },
@@ -170,7 +170,7 @@ disable = ["notes", "editor"]
         },
         {
             "type": "bind",
-            "source": "${HOME}/.claude.json",
+            "source": str(cfg.agent_state_dir("claude").parent / "claude-seeded" / ".claude.json"),
             "target": "/home/carthage/.claude.json",
             "read_only": False,
         },
@@ -250,7 +250,7 @@ default = "codex"
     } in service["volumes"]
     assert {
         "type": "bind",
-        "source": "${HOME}/.claude.json",
+        "source": str(cfg.agent_state_dir("claude").parent / "claude-seeded" / ".claude.json"),
         "target": "/home/carthage/.claude.json",
         "read_only": False,
     } in service["volumes"]

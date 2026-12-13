@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +14,24 @@ DEFAULT_TMUX_SESSION = "carthage-session"
 
 class AgentConfigError(ValueError):
     """Personal agent config is missing or unusable."""
+
+
+@dataclass(frozen=True)
+class SeededFile:
+    """A host file the container gets a private, writable copy of.
+
+    `carthage up` copies `host_source` into the project's agent state and
+    bind-mounts the copy at `target`. The container can change its copy,
+    but nothing it writes reaches the host file. Use this for host config
+    that the host itself executes or trusts (e.g. ~/.claude.json, whose
+    MCP server definitions run on the host), where a shared read-write
+    mount would let a sandboxed agent run code on the host.
+    """
+
+    mount_id: str
+    host_source: str
+    target: str
+    default_content: str = "{}\n"
 
 
 @dataclass(frozen=True)
@@ -31,6 +50,28 @@ class AgentProfile:
     auth_login_hint: str | None = None
     managed_skill_dir: str | None = None
     state_home: str | None = None
+    seeded_files: tuple[SeededFile, ...] = ()
+
+    def seeded_path(self, state_dir: Path, seeded: SeededFile) -> Path:
+        """Host path of the project's copy. Beside (not inside) the agent's
+        state dir, which is itself mounted into the container."""
+        return state_dir.parent / f"{self.kind}-seeded" / Path(seeded.target).name
+
+    def seed_files(self, state_dir: Path) -> None:
+        """Refresh this project's copies from the host. Called on every
+        `carthage up`, so host-side changes (e.g. a re-login) propagate and
+        container-side changes are discarded."""
+        for seeded in self.seeded_files:
+            destination = self.seeded_path(state_dir, seeded)
+            destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            source = Path(seeded.host_source).expanduser()
+            content = source.read_bytes() if source.is_file() else seeded.default_content.encode()
+            # Rewrite in place rather than replacing the file, so a running
+            # container's single-file bind mount keeps pointing at it.
+            fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(content)
+            destination.chmod(0o600)
 
     def runtime_overlay(
         self,
@@ -68,6 +109,14 @@ class AgentProfile:
                 *self.launch_environment,
             )
         mounts = self.auth_mounts if include_mounts else ()
+        if include_mounts and state_dir is not None:
+            mounts = (
+                *mounts,
+                *(
+                    RuntimeMount(seeded.mount_id, str(self.seeded_path(state_dir, seeded)), seeded.target, "rw")
+                    for seeded in self.seeded_files
+                ),
+            )
         if include_mounts and state_dir is not None and self.state_home is not None:
             mounts = (
                 RuntimeMount(
@@ -98,12 +147,12 @@ CLAUDE_PROFILE = AgentProfile(
             "/home/carthage/.claude/.credentials.json",
             "rw",
         ),
-        RuntimeMount(
-            "agent-claude-json",
-            "${HOME}/.claude.json",
-            "/home/carthage/.claude.json",
-            "rw",
-        ),
+    ),
+    # The OAuth tokens (.credentials.json above) stay shared so refreshes
+    # work everywhere. ~/.claude.json holds no tokens, but its MCP server
+    # definitions run on the host, so each project gets its own copy.
+    seeded_files=(
+        SeededFile("agent-claude-json", "~/.claude.json", "/home/carthage/.claude.json"),
     ),
     state_home="/home/carthage/.claude",
     launch_environment=(
