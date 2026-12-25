@@ -44,7 +44,7 @@ from carthage import (
     annex_template_is_outdated,
 )
 from carthage import image as carthage_image
-from carthage.agents import AgentProfile, agent_profiles_for
+from carthage.agents import agent_profiles_for
 from carthage.config import ConfigError, load_config
 from carthage.personal_config import (
     PersonalConfigResult,
@@ -106,26 +106,14 @@ def _check_readable_dir(path: Path, login_hint: str) -> tuple[bool, str]:
     return True, str(path)
 
 
-def _agent_auth_dir(profile: AgentProfile) -> tuple[Path, str] | None:
-    if profile.auth_check_path is None:
-        return None
-    path = Path(profile.auth_check_path).expanduser()
-    hint = (
-        profile.auth_login_hint
-        or f"Run `{profile.binary}` on the host to authenticate."
-    )
-    return path, hint
-
-
-def check_agent_auth_dirs(personal: PersonalConfigResult) -> list[CheckResult]:
+def check_agent_auth(personal: PersonalConfigResult) -> list[CheckResult]:
+    # Credentials live in each project's agent state, not on the host, so
+    # there is nothing host-wide to verify; report how to log in instead.
     results: list[CheckResult] = []
     for profile in agent_profiles_for(personal.config.agents.installed):
-        auth = _agent_auth_dir(profile)
-        if auth is None:
+        if profile.login_hint is None:
             continue
-        path, hint = auth
-        ok, detail = _check_readable_dir(path, hint)
-        results.append(CheckResult(f"{profile.kind} auth", ok, detail))
+        results.append(CheckResult(f"{profile.kind} auth", True, f"per project: {profile.login_hint}"))
     if not results:
         results.append(CheckResult("agent auth", True, "no installed agents configured"))
     return results
@@ -316,7 +304,7 @@ def survey(base_image: str | None) -> None:
     if docker_up:
         results.append(check_compose_v2())
     results.append(CheckResult("personal config", True, describe_personal_config(personal)))
-    results.extend(check_agent_auth_dirs(personal))
+    results.extend(check_agent_auth(personal))
     results.extend(check_personal_mount_sources(personal))
     results.append(check_uid_gid())
     results.append(check_skill_versions())

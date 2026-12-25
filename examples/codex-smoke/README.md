@@ -36,6 +36,6 @@ codex --version
 ls ~/.codex/auth.json
 ```
 
-If Codex is not logged in on the host yet, run `codex --login` on the host
-first. Keep `HOME` unchanged when running this example so `${HOME}/.codex`
-mounts your real Codex auth directory into the container.
+If `~/.codex/auth.json` is missing, run `codex login --device-auth` inside the
+container. The login is kept in this project's Carthage state, not shared with
+the host.

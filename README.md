@@ -4,7 +4,7 @@ A personal sandboxed dev-environment system for running coding agents on project
 
 ## What is Carthage?
 
-Carthage wraps each project in an isolated Docker container that has the tools your coding agent needs, shares agent auth with the host, scopes filesystem access tightly, and persists sessions via tmux. One command takes you from "cloned repo" to "developing inside an isolated container with an agent running."
+Carthage wraps each project in an isolated Docker container that has the tools your coding agent needs, keeps a separate agent login per project, scopes filesystem access tightly, and persists sessions via tmux. One command takes you from "cloned repo" to "developing inside an isolated container with an agent running."
 
 It is three cooperating pieces: a published base image (`ghcr.io/speculative/carthage-base`) with the common tooling plus a local personal layer (`carthage-base-personal`) built by `carthage fortify`; a host-side Python CLI (`carthage up`, `carthage attach`, etc.); and personal Carthage skills (`/carthage-annex`) installed into `~/.carthage/skills/` and linked into configured agents by `carthage fortify`.
 
@@ -74,7 +74,7 @@ carthage attach   # drops you into a tmux session with the configured agent runn
 - **Narrow Linux capabilities.** `cap_drop: [ALL]` then `cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE]`. No `SYS_ADMIN`, no `NET_ADMIN`, no `SYS_PTRACE`. Projects that need `SYS_PTRACE` (gdb/strace/perf) opt in during annex; the annex skill asks.
 - **`no-new-privileges`.** Setuid binaries can't gain privilege. No `sudo` is installed.
 - **No Docker socket.** `/var/run/docker.sock` is never mounted. The container can't start sibling containers or escape via the daemon.
-- **Tight mount scoping.** Only `/workspace` (rw), the agent credential files needed for the selected CLIs, a read-only `~/.gitconfig`, and `~/.carthage/state/<slug>/` (rw — per-project shell and agent-session state). Nothing else from the host is visible unless personal config or the project annex explicitly adds it.
+- **Tight mount scoping.** Only `/workspace` (rw), a per-project copy of `~/.claude.json`, a read-only `~/.gitconfig`, and `~/.carthage/state/<slug>/` (rw — per-project shell state, agent sessions, and agent logins). Nothing else from the host is visible unless personal config or the project annex explicitly adds it.
 - **`pids_limit: 1000`.** Catches fork bombs; generous for parallel builds and test runners.
 - **Memory and CPU limits.** The CLI resolves `~75%` of host RAM and `hostcpus - 1` at `carthage up` time. Prevents runaway processes (large builds, local LLMs) from OOMing the host. Set to `0` (no limit) if detection fails (e.g., on macOS the mem check reads `/proc/meminfo`).
 - **Default Docker seccomp stays on.** No `seccomp=unconfined`. No `privileged: true`. Ever.
@@ -229,8 +229,8 @@ remote cannot find it, but does not modify the remote host.
 `carthage handoff cloud` stops the local Compose project, mirrors the complete
 project tree—including ignored, untracked, and Git metadata—and mirrors
 `~/.carthage/state/<slug>/` to the remote before starting the remote project.
-Images and global agent credentials stay on each host; the destination builds
-its own images. `carthage reclaim cloud` performs the reverse transfer.
+Agent logins live in that state, so they move with the project. Images stay on
+each host; the destination builds its own. `carthage reclaim cloud` performs the reverse transfer.
 
 The MVP is intentionally explicit and single-user: it does not enforce
 ownership manifests or provide rollback. Before either command, rsync performs
@@ -242,10 +242,10 @@ edit the inactive copy after a successful handoff.
 
 ## Troubleshooting
 
-`carthage survey` first — it catches the common issues (Docker not running, GHCR unreachable, configured agent credential files missing, skill version drift).
+`carthage survey` first — it catches the common issues (Docker not running, GHCR unreachable, skill version drift).
 
 - **"port collision" on `carthage up`** — another Carthage project has the host port. `carthage status --all` tells you who. Options: stop that project, use `carthage up --no-host-ports` for internal-only access, or pick a different host port with `--port H:C`.
-- **The agent says "not authenticated" inside the container** — run the agent's login flow on the host once. The configured agent auth mount shares auth with the sandbox.
+- **The agent says "not authenticated" inside the container** — each project logs in separately, once, inside the container: `/login` in Claude Code, or `codex login --device-auth` for Codex (the browser login's localhost callback can't reach the container). The login is kept in `~/.carthage/state/<slug>/agents/<agent>/` and survives `down`/`up`, rebuilds, and handoffs.
 - **"image current" but code changes aren't showing up** — the source tree is a bind mount, so edits are live. If you changed `.carthage/Dockerfile` and expected a rebuild, check that the hash in `.carthage/last-build-hash` changed; if not, `carthage build --no-cache`.
 - **Container can't reach `postgres` / `redis`** — they're on the same compose network. Reference them by service name (`redis-cli -h redis ping`), not `localhost` or the host IP.
 - **Installed skill version doesn't match CLI** — `carthage fortify` re-installs. Required after `uv tool upgrade`.

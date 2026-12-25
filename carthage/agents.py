@@ -44,10 +44,12 @@ class AgentProfile:
     install_user: str = "root"
     root_install_commands: tuple[str, ...] = ()
     update_command: str | None = None
-    auth_mounts: tuple[RuntimeMount, ...] = ()
     launch_environment: tuple[RuntimeEnv, ...] = ()
-    auth_check_path: str | None = None
-    auth_login_hint: str | None = None
+    # Credentials live in the project's agent state dir (mounted at
+    # `state_home`), so each project has its own login. This is the file's
+    # name within that dir.
+    credential_file: str | None = None
+    login_hint: str | None = None
     managed_skill_dir: str | None = None
     state_home: str | None = None
     seeded_files: tuple[SeededFile, ...] = ()
@@ -56,6 +58,30 @@ class AgentProfile:
         """Host path of the project's copy. Beside (not inside) the agent's
         state dir, which is itself mounted into the container."""
         return state_dir.parent / f"{self.kind}-seeded" / Path(seeded.target).name
+
+    def credential_path(self, state_dir: Path) -> Path | None:
+        if self.credential_file is None:
+            return None
+        return state_dir / self.credential_file
+
+    def remove_mount_placeholder(self, state_dir: Path) -> bool:
+        """Delete the empty credential file Docker left behind.
+
+        Carthage <= 2.5.0 bind-mounted the host's credential file over this
+        path, and Docker created an empty, root-owned file here as the mount
+        point. Without that mount, the agent would find an unreadable or
+        unparseable credential file instead of logging in fresh. A real
+        login is never empty, so an empty regular file is always safe to
+        remove. The state dir belongs to the user, so this works even when
+        root owns the file.
+        """
+        path = self.credential_path(state_dir)
+        if path is None or path.is_symlink() or not path.is_file():
+            return False
+        if path.stat().st_size != 0:
+            return False
+        path.unlink()
+        return True
 
     def seed_files(self, state_dir: Path) -> None:
         """Refresh this project's copies from the host. Called on every
@@ -108,14 +134,11 @@ class AgentProfile:
                 *tmux_environment,
                 *self.launch_environment,
             )
-        mounts = self.auth_mounts if include_mounts else ()
+        mounts: tuple[RuntimeMount, ...] = ()
         if include_mounts and state_dir is not None:
-            mounts = (
-                *mounts,
-                *(
-                    RuntimeMount(seeded.mount_id, str(self.seeded_path(state_dir, seeded)), seeded.target, "rw")
-                    for seeded in self.seeded_files
-                ),
+            mounts = tuple(
+                RuntimeMount(seeded.mount_id, str(self.seeded_path(state_dir, seeded)), seeded.target, "rw")
+                for seeded in self.seeded_files
             )
         if include_mounts and state_dir is not None and self.state_home is not None:
             mounts = (
@@ -140,17 +163,8 @@ CLAUDE_PROFILE = AgentProfile(
     launch_command="claude --dangerously-skip-permissions",
     tmux_window="claude",
     install_user="carthage",
-    auth_mounts=(
-        RuntimeMount(
-            "agent-claude-credentials",
-            "${HOME}/.claude/.credentials.json",
-            "/home/carthage/.claude/.credentials.json",
-            "rw",
-        ),
-    ),
-    # The OAuth tokens (.credentials.json above) stay shared so refreshes
-    # work everywhere. ~/.claude.json holds no tokens, but its MCP server
-    # definitions run on the host, so each project gets its own copy.
+    # ~/.claude.json holds no tokens, but its MCP server definitions run on
+    # the host, so each project gets its own copy.
     seeded_files=(
         SeededFile("agent-claude-json", "~/.claude.json", "/home/carthage/.claude.json"),
     ),
@@ -158,8 +172,8 @@ CLAUDE_PROFILE = AgentProfile(
     launch_environment=(
         RuntimeEnv("agent-claude-no-flicker", "CLAUDE_CODE_NO_FLICKER", "1"),
     ),
-    auth_check_path="~/.claude/.credentials.json",
-    auth_login_hint="Run `claude` on the host once to authenticate.",
+    credential_file=".credentials.json",
+    login_hint="run `/login` in Claude Code inside the container",
     managed_skill_dir="~/.claude/skills",
 )
 
@@ -182,17 +196,9 @@ CODEX_PROFILE = AgentProfile(
     update_command="codex update",
     launch_command="codex --dangerously-bypass-approvals-and-sandbox",
     tmux_window="codex",
-    auth_mounts=(
-        RuntimeMount(
-            "agent-codex-auth",
-            "${HOME}/.codex/auth.json",
-            "/home/carthage/.codex/auth.json",
-            "rw",
-        ),
-    ),
     state_home="/home/carthage/.codex",
-    auth_check_path="~/.codex/auth.json",
-    auth_login_hint="Run `codex --login` on the host first.",
+    credential_file="auth.json",
+    login_hint="run `codex login --device-auth` inside the container",
     managed_skill_dir="~/.codex/skills",
 )
 

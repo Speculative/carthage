@@ -45,5 +45,5 @@ def test_overlay_mounts_the_copy_not_the_host_file(tmp_path):
     mounts = CLAUDE_PROFILE.runtime_overlay(state_dir=state_dir).mounts
     by_target = {mount.target: mount.source for mount in mounts}
     assert by_target["/home/carthage/.claude.json"] == str(tmp_path / "agents" / "claude-seeded" / ".claude.json")
-    # OAuth tokens stay shared so refreshes reach every container.
-    assert by_target["/home/carthage/.claude/.credentials.json"] == "${HOME}/.claude/.credentials.json"
+    # Credentials are not shared with the host; they live in the state dir.
+    assert "/home/carthage/.claude/.credentials.json" not in by_target

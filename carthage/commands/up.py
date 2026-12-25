@@ -238,8 +238,16 @@ def up(force_rebuild: bool, offline: bool, no_host_ports: bool, port_overrides: 
     # path as a directory it owns (with root perms on Linux).
     cfg.host_state_dir.mkdir(parents=True, exist_ok=True)
     for profile in agent_profiles_for(personal.config.agents.installed):
-        cfg.agent_state_dir(profile.kind).mkdir(parents=True, exist_ok=True)
-        profile.seed_files(cfg.agent_state_dir(profile.kind))
+        agent_state = cfg.agent_state_dir(profile.kind)
+        agent_state.mkdir(parents=True, exist_ok=True)
+        profile.remove_mount_placeholder(agent_state)
+        profile.seed_files(agent_state)
+        credentials = profile.credential_path(agent_state)
+        if credentials is not None and not credentials.exists() and profile.login_hint:
+            console.print(
+                f"[yellow]{profile.kind}[/yellow]: not logged in for this project yet; "
+                f"{profile.login_hint} after attaching."
+            )
 
     if personal.config.web and "web" not in cfg.personal_disabled:
         personal.config.web.prepare(cfg.project_slug)

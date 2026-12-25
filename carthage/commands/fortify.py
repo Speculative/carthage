@@ -74,12 +74,10 @@ def _check_compose_v2() -> tuple[bool, str]:
 
 
 def _check_agent_auth(profile: AgentProfile) -> tuple[bool, str]:
-    if profile.auth_check_path is not None:
-        path = Path(profile.auth_check_path).expanduser()
-        if not path.is_file():
-            return False, f"{path} does not exist. {profile.auth_login_hint}"
-        return True, str(path)
-    return True, "no host auth check defined"
+    # Each project logs in on its own; there is no host credential to check.
+    if profile.login_hint is None:
+        return True, "no login needed"
+    return True, f"per project: {profile.login_hint}"
 
 
 # --- Skill installation ---------------------------------------------------

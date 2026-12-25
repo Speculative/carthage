@@ -20,7 +20,7 @@ the rules of the sandbox so you don't waste effort working around them.
 - `pids_limit` and `mem_limit` / `cpus` caps are set on the container.
 - File mounts are scoped: `/workspace` (the project source tree),
   project-scoped agent state directories such as `/home/carthage/.claude`
-  or `/home/carthage/.codex` plus the selected agent's credential files, a
+  or `/home/carthage/.codex` (including the agent's login for this project), a
   read-only `/home/carthage/.gitconfig`, and
   `/commandhistory` (per-project shell-state dir from
   `~/.carthage/state/<slug>/`). Nothing else from the host is visible unless
@@ -84,8 +84,9 @@ the rules of the sandbox so you don't waste effort working around them.
 - Agent state directories — scoped to this Carthage project and persisted on
   the host, so session history survives container rebuilds without being
   shared with other projects. Examples include `/home/carthage/.claude` and
-  `/home/carthage/.codex`. The credential files nested inside them are shared
-  with the host so the agent remains logged in.
+  `/home/carthage/.codex`. The agent's login lives here too: each project
+  logs in separately, and no credentials are shared with the host or with
+  other projects.
 - `/home/carthage/.gitconfig` — read-only, shared with the host.
 - `/commandhistory` — per-project state dir (read/write). Currently holds
   `.bash_history`; lives at `~/.carthage/state/<slug>/` on the host so
