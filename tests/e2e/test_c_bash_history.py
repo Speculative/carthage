@@ -96,10 +96,15 @@ def test_commandhistory_writable_as_carthage_user(
         ["docker", "compose",
          "-f", str(compose_file), "-p", compose_project_name,
          "exec", "-T", "dev",
-         "bash", "-c", "touch /commandhistory/.bash_history && stat -c '%U' /commandhistory"],
+         "bash", "-c",
+         "touch /commandhistory/.bash_history && stat -c '%u' /commandhistory && id -u carthage"],
         capture_output=True, text=True,
     )
     assert r.returncode == 0, f"touch in /commandhistory failed: {r.stderr}"
-    assert r.stdout.strip() == "carthage", (
-        f"/commandhistory not owned by carthage user: {r.stdout!r}"
+    # Compare IDs, not names: under rootless Docker the carthage user is
+    # UID 0 in the container (it maps to the host user), so the name
+    # lookup says "root" even though the dir is correctly carthage's.
+    owner_uid, carthage_uid = r.stdout.split()
+    assert owner_uid == carthage_uid, (
+        f"/commandhistory owned by UID {owner_uid}, carthage user is UID {carthage_uid}"
     )

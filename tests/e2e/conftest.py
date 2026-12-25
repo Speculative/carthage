@@ -9,6 +9,7 @@ Gated behind `pytest -m e2e` so casual `pytest` doesn't attempt docker.
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import subprocess
@@ -162,6 +163,17 @@ def docker_cleanup(compose_project_name: str, project_dir: Path):
         pass
 
 
+@functools.lru_cache(maxsize=1)
+def _current_docker_host() -> str | None:
+    """Endpoint of the active Docker context (e.g. a rootless daemon's socket)."""
+    r = subprocess.run(
+        ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+        capture_output=True, text=True,
+    )
+    host = r.stdout.strip()
+    return host if r.returncode == 0 and host else None
+
+
 def run_carthage(*args: str, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     """Invoke the `carthage` CLI via `python -m carthage` from the source tree.
 
@@ -172,6 +184,14 @@ def run_carthage(*args: str, cwd: Path, env: dict[str, str] | None = None) -> su
     full_env.setdefault("CARTHAGE_PERSONAL_IMAGE_REPO", E2E_PERSONAL_BASE_REPO)
     if env:
         full_env.update(env)
+        # The Docker CLI finds its context under ~/.docker. A test that
+        # swaps HOME would otherwise fall back to /var/run/docker.sock and
+        # miss a rootless (or any non-default) daemon.
+        if "HOME" in env and "DOCKER_HOST" not in full_env:
+            docker_host = _current_docker_host()
+            if docker_host:
+                full_env["DOCKER_HOST"] = docker_host
+                full_env.pop("DOCKER_CONTEXT", None)
     else:
         full_env["CARTHAGE_PERSONAL_CONFIG"] = str(
             REPO_ROOT / "tests" / "e2e" / "fixtures" / "personal-config.claude.toml"
