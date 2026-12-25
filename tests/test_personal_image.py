@@ -4,6 +4,8 @@ from pathlib import Path
 
 from carthage.personal_config import PersonalAgents, PersonalConfig, PersonalImage, PersonalImageFile
 from carthage.personal_image import (
+    APT_CACHE_MOUNTS,
+    APT_KEEP_CACHE_RUN,
     PERSONAL_IMAGE_HASH_LABEL,
     PersonalImageRequiredError,
     build_personal_image,
@@ -21,6 +23,7 @@ def rootful_identity(monkeypatch):
     # Unit tests specify the daemon identity; the developer's active context
     # must not change Dockerfile expectations or introduce real Docker calls.
     monkeypatch.setattr("carthage.daemon.docker_security_options", lambda: ())
+    monkeypatch.setattr("carthage.daemon.uses_containerd_image_store", lambda: False)
 
 
 def test_personal_image_ref_defaults_to_expected_tag():
@@ -64,11 +67,10 @@ def test_render_personal_image_with_apt_packages():
         PersonalConfig(image=PersonalImage(apt_packages=("fzf", "shellcheck"))),
     )
 
-    assert "RUN apt-get update \\" in dockerfile
-    assert "      fzf \\" in dockerfile
-    assert "      shellcheck \\" in dockerfile
-    assert "      shellcheck \\\n && rm -rf /var/lib/apt/lists/*" in dockerfile
-    assert "rm -rf /var/lib/apt/lists/*" in dockerfile
+    assert f"RUN {APT_CACHE_MOUNTS} \\\n    apt-get update \\" in dockerfile
+    assert "      fzf \\\n      shellcheck\n" in dockerfile
+    # Lists live in the cache mount, never in the layer, so nothing to remove.
+    assert "rm -rf /var/lib/apt/lists/*" not in dockerfile
     assert "USER carthage" in dockerfile
 
 
@@ -78,7 +80,7 @@ def test_render_personal_image_compiles_terminfo_sources():
         PersonalConfig(image=PersonalImage(terminfo_files=("/tmp/xterm-ghostty",))),
     )
 
-    assert "      ncurses-bin \\\n && rm -rf /var/lib/apt/lists/*" in dockerfile
+    assert "      ncurses-bin\n" in dockerfile
     assert "COPY terminfo/ /tmp/carthage-terminfo/" in dockerfile
     assert 'tic -x -o /usr/share/terminfo "$source"' in dockerfile
 
@@ -93,8 +95,7 @@ def test_render_personal_image_copies_personal_files():
         ),
     )
 
-    assert 'COPY ["files/0", "/usr/local/bin/ostraka"]' in dockerfile
-    assert "RUN chmod 0755 /usr/local/bin/ostraka" in dockerfile
+    assert 'COPY --chmod=0755 ["files/0", "/usr/local/bin/ostraka"]' in dockerfile
 
 
 def test_render_personal_image_installs_codex_agent():
@@ -104,9 +105,9 @@ def test_render_personal_image_installs_codex_agent():
     )
 
     assert "# Agent: codex" in dockerfile
-    assert "# Agent: codex\nRUN curl -fsSL https://deb.nodesource.com/setup_20.x | bash -" in dockerfile
-    assert "RUN apt-get install -y --no-install-recommends nodejs" in dockerfile
-    assert "RUN npm --version\nUSER carthage\nRUN npm config set prefix" in dockerfile
+    assert f"# Agent: codex\nRUN {APT_CACHE_MOUNTS} curl -fsSL https://deb.nodesource.com/setup_20.x | bash -" in dockerfile
+    assert f"RUN {APT_CACHE_MOUNTS} apt-get install -y --no-install-recommends nodejs" in dockerfile
+    assert "RUN npm config set prefix" in dockerfile.split(f"RUN {APT_CACHE_MOUNTS} npm --version\nUSER carthage\n", 1)[1]
     assert "RUN npm config set prefix /home/carthage/.local" in dockerfile
     assert "RUN npm install -g @openai/codex" in dockerfile
     assert "RUN codex --version" in dockerfile
@@ -372,7 +373,7 @@ def test_build_personal_image_stages_personal_files(tmp_path, monkeypatch):
 
     assert (ok, detail) == (True, "personal:v2")
     assert staged["source"] == source.read_bytes()
-    assert 'COPY ["files/0", "/usr/local/bin/ostraka"]' in staged["dockerfile"]
+    assert 'COPY --chmod=0755 ["files/0", "/usr/local/bin/ostraka"]' in staged["dockerfile"]
 
 
 def test_require_project_personal_image_accepts_expected_from(tmp_path):
@@ -407,3 +408,65 @@ def test_web_configuration_installs_runtime_and_changes_image_hash(tmp_path):
     assert 'frpc' not in dockerfile
     assert 'COPY --chmod=0755 web/entrypoint.sh /usr/local/bin/carthage-entrypoint' in dockerfile
     assert set(web_build_sources()) == {'main.go', 'ports.go', 'go.mod', 'entrypoint.sh'}
+
+
+def test_personal_image_keeps_apt_downloads_only_in_cache_mounts():
+    dockerfile = render_personal_image_dockerfile("base:v2", PersonalConfig())
+
+    assert APT_KEEP_CACHE_RUN in dockerfile
+    # Ordinary RUN steps still drop downloaded .debs; cache mounts keep them.
+    assert "mountpoint -q /var/cache/apt || rm -f /var/cache/apt/archives/*.deb" in dockerfile
+    assert "> /etc/apt/apt.conf.d/docker-clean" in dockerfile
+
+
+def test_personal_image_hash_ignores_cli_version(monkeypatch):
+    import carthage
+
+    first = personal_image_hash(base_image="base:v2", config=PersonalConfig())
+    monkeypatch.setattr(carthage, "__version__", "99.0.0")
+    assert personal_image_hash(base_image="base:v2", config=PersonalConfig()) == first
+
+
+def test_personal_image_hash_tracks_rendered_dockerfile(monkeypatch):
+    first = personal_image_hash(base_image="base:v2", config=PersonalConfig())
+    monkeypatch.setattr("carthage.personal_image.APT_KEEP_CACHE_RUN", "RUN true")
+    assert personal_image_hash(base_image="base:v2", config=PersonalConfig()) != first
+
+
+def test_hashed_dockerfile_matches_built_dockerfile_except_label():
+    from carthage.personal_image import _render_dockerfile
+
+    config = PersonalConfig(image=PersonalImage(apt_packages=("jq",)))
+    built = render_personal_image_dockerfile("base:v2", config)
+    hashed = _render_dockerfile("base:v2", config, label_hash=None)
+    assert [line for line in built.splitlines() if not line.startswith("LABEL ")] == hashed.splitlines()
+
+
+def test_build_personal_image_exports_with_fast_compression_on_containerd(monkeypatch):
+    import subprocess
+
+    calls = []
+    monkeypatch.setattr("carthage.daemon.uses_containerd_image_store", lambda: True)
+    monkeypatch.setattr(
+        "carthage.personal_image.subprocess.run",
+        lambda args, **kwargs: calls.append(args) or subprocess.CompletedProcess(args, 0, "", ""),
+    )
+
+    ok, _ = build_personal_image(base_image="base:v2", target_image="personal:v2", config=PersonalConfig())
+
+    assert ok is True
+    args = calls[0]
+    assert "-t" not in args
+    assert args[args.index("--output") + 1] == "type=image,name=personal:v2,compression=zstd,compression-level=1"
+
+
+def test_personal_files_come_after_agent_installs():
+    # A changed personal file (e.g. a new ostraka build) must not reinstall agents.
+    dockerfile = render_personal_image_dockerfile(
+        "base:v2",
+        PersonalConfig(
+            agents=PersonalAgents(installed=("claude", "codex"), default="codex"),
+            image=PersonalImage(files=(PersonalImageFile("/x/ostraka", "/usr/local/bin/ostraka", "0755"),)),
+        ),
+    )
+    assert dockerfile.index("# Personal file:") > dockerfile.index("# Agent: codex")

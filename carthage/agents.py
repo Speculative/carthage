@@ -183,7 +183,6 @@ CODEX_PROFILE = AgentProfile(
     root_install_commands=(
         "curl -fsSL https://deb.nodesource.com/setup_20.x | bash -",
         "apt-get install -y --no-install-recommends nodejs",
-        "rm -rf /var/lib/apt/lists/*",
         "node --version",
         "npm --version",
     ),

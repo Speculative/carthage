@@ -63,14 +63,9 @@ def build(no_cache: bool, pull: bool) -> None:
             console.print(f"[red]personal image build failed:[/red] {detail}")
             sys.exit(1)
 
-    args = ["build"]
-    if no_cache:
-        args.append("--no-cache")
-    args.append(cfg.service_name)
-
     console.print(f"[cyan]building[/cyan] {cfg.project_image_repo}…")
     try:
-        compose.run(cfg, args)
+        compose.build_service(cfg, no_cache=no_cache)
     except subprocess.CalledProcessError as exc:
         console.print(f"[red]build failed[/red] (exit {exc.returncode})")
         sys.exit(exc.returncode)

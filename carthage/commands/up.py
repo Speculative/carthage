@@ -200,7 +200,7 @@ def up(force_rebuild: bool, offline: bool, no_host_ports: bool, port_overrides: 
         reason = "forced" if force_rebuild else "image missing or stale"
         console.print(f"[cyan]rebuilding[/cyan] ({reason})…")
         try:
-            compose.run(cfg, ["build", cfg.service_name])
+            compose.build_service(cfg)
         except subprocess.CalledProcessError as exc:
             console.print(f"[red]build failed[/red] (exit {exc.returncode})")
             sys.exit(exc.returncode)

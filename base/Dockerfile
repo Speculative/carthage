@@ -71,6 +71,18 @@ RUN echo 'path-include=/usr/share/doc/fzf/*' > /etc/dpkg/dpkg.cfg.d/keep-fzf-doc
       vim \
  && rm -rf /var/lib/apt/lists/*
 
+# Ubuntu's docker-clean hook deletes downloaded .debs after every apt run,
+# which empties BuildKit apt cache mounts (`RUN --mount=type=cache,target=
+# /var/cache/apt`) and forces every rebuild to re-download. Keep the cleanup
+# for ordinary RUN steps, so they still leave no .debs in their layers, but
+# skip it when /var/cache/apt is a cache mount. Mirrors APT_KEEP_CACHE_RUN in
+# carthage/personal_image.py.
+RUN printf '%s\n' \
+      'DPkg::Post-Invoke { "mountpoint -q /var/cache/apt || rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin || true"; };' \
+      'APT::Update::Post-Invoke { "mountpoint -q /var/cache/apt || rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb /var/cache/apt/*.bin || true"; };' \
+      'Dir::Cache::pkgcache ""; Dir::Cache::srcpkgcache "";' \
+    > /etc/apt/apt.conf.d/docker-clean
+
 # --- CLI tweaks ------------------------------------------------------------
 # Ubuntu ships `bat` as `batcat` to avoid a binary-name conflict; symlink so
 # `bat` works directly. System-level git config sets delta as the diff pager;

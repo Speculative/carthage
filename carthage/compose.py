@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Sequence
 
 from carthage.config import CarthageConfig
-from carthage.daemon import runtime_ids
+from carthage.daemon import image_output, runtime_ids
 
 
 _EXTRA_F_SEQUENCE_SENTINEL = "--extra-f-sequence"
@@ -83,6 +83,33 @@ def run(
         capture_output=capture,
         text=capture,
     )
+
+
+def build_service(cfg: CarthageConfig, *, no_cache: bool = False) -> subprocess.CompletedProcess:
+    """Build the project's service image.
+
+    On the containerd image store, build through `docker buildx bake`, which
+    reads the same compose file but, unlike `docker compose build`, accepts
+    an output override, so the image exports with fast compression (see
+    daemon.LAYER_COMPRESSION). Otherwise use `docker compose build`.
+
+    Bake resolves relative build contexts against its working directory,
+    where compose uses the compose file's directory, so it runs from there.
+    Its filesystem entitlement check then needs explicit read access to the
+    project root (the usual `context: ..`), which compose never asks for.
+    """
+    output = image_output()
+    if output is None:
+        return run(cfg, ["build", *(["--no-cache"] if no_cache else []), cfg.service_name])
+    cmd = [
+        "docker", "buildx", "bake",
+        "--allow", f"fs.read={cfg.project_root}",
+        "-f", cfg.compose_file.name,
+        "--set", f"{cfg.service_name}.output={output}",
+        *(["--no-cache"] if no_cache else []),
+        cfg.service_name,
+    ]
+    return subprocess.run(cmd, check=True, env=compose_env(cfg), cwd=cfg.compose_file.parent)
 
 
 def exec_interactive(

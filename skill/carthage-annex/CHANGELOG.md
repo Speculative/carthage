@@ -6,6 +6,33 @@ This changelog covers the *templates* this skill generates: `.carthage/Dockerfil
 
 New entries use flat template versions. Historical entries before Carthage 2.0 used CLI semver because `annexed_with_cli` was the old template drift marker.
 
+## Template 4 — 2026-12-25
+
+### Changed
+- **apt steps use BuildKit cache mounts.** The generated `.carthage/Dockerfile`
+  mounts a host-wide cache at `/var/cache/apt` and `/var/lib/apt/lists` for its
+  `apt-get` step, shared by every Carthage image on the host. Rebuilds (for
+  example after a personal-image change) re-download no packages, which saves
+  time and makes rebuilds practical on slow networks. The trailing
+  `rm -rf /var/lib/apt/lists/*` is gone: the lists live in the cache mount,
+  never in the image.
+
+### Migration for existing projects
+Optional, but recommended for projects that install apt packages. Replace the
+start of the apt `RUN` and drop the cleanup line:
+
+```dockerfile
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
+ && apt-get install -y --no-install-recommends \
+      <packages>
+```
+
+Requires the personal image from Carthage 2.7.0 or later (`carthage fortify`),
+which stops Ubuntu's `docker-clean` hook from emptying the cache. Then update
+`template_version` to `4`.
+
 ## Template 3 — 2026-10-30
 
 ### Changed

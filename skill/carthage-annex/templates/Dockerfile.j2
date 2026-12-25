@@ -13,11 +13,15 @@ FROM {{ base_image | default('carthage-base-personal:v2') }}
 USER root
 
 {% if extra_apt_packages %}
-RUN apt-get update \
+# The cache mounts keep apt's package lists and downloads in a host-wide
+# build cache shared by every Carthage image, so rebuilds re-download
+# nothing. Nothing in them lands in the image, so no cleanup step is needed.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
  && apt-get install -y --no-install-recommends \
 {% for pkg in extra_apt_packages %}      {{ pkg }}{% if not loop.last %} \{% endif %}
 {% endfor %}
- && rm -rf /var/lib/apt/lists/*
 
 {% endif %}
 {% if python_version and python_version != 'system' %}
