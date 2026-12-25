@@ -20,7 +20,7 @@ from pathlib import Path
 import click
 from rich.console import Console
 
-from carthage import CURRENT_TEMPLATE_VERSION, annex_template_is_outdated, compose, image, ports
+from carthage import CURRENT_TEMPLATE_VERSION, annex_template_is_outdated, compose, image, ports, project_image
 from carthage.agents import AgentConfigError, agent_profiles_for, require_agent_profile, supported_agent_kinds
 from carthage.config import CarthageConfig, ConfigError, load_config
 from carthage.launch import resolve_launch
@@ -193,18 +193,22 @@ def up(force_rebuild: bool, offline: bool, no_host_ports: bool, port_overrides: 
         sys.exit(1)
 
     # --- Build (conditionally) ---
-    expected_hash = image.compute_expected_hash(cfg)
+    expected_hash = project_image.expected_hash(cfg, personal.config)
     have_image = image.local_image_exists(cfg.project_image_repo, expected_hash)
 
     if force_rebuild or not have_image:
         reason = "forced" if force_rebuild else "image missing or stale"
         console.print(f"[cyan]rebuilding[/cyan] ({reason})…")
         try:
-            compose.build_service(cfg)
+            expected_hash, rebuilt_project = project_image.build(cfg, personal.config, force=force_rebuild)
         except subprocess.CalledProcessError as exc:
             console.print(f"[red]build failed[/red] (exit {exc.returncode})")
             sys.exit(exc.returncode)
-        expected_hash = image.compute_expected_hash(cfg)
+        except project_image.ProjectImageError as exc:
+            console.print(f"[red]build failed:[/red] {exc}")
+            sys.exit(1)
+        if not rebuilt_project:
+            console.print("[green]project layers current[/green]; updated personal files on top")
         ok, detail = image.tag_built_service_image(cfg, expected_hash)
         if not ok:
             console.print(
@@ -212,6 +216,8 @@ def up(force_rebuild: bool, offline: bool, no_host_ports: bool, port_overrides: 
                 f"{cfg.project_image_repo}:{expected_hash} ({detail}); "
                 "the staleness check will trigger another rebuild next run."
             )
+        else:
+            project_image.prune_stale_tags(cfg, keep_hash=expected_hash)
         image.write_last_build_hash(cfg, expected_hash)
     else:
         console.print(f"[green]image current[/green] (hash={expected_hash})")

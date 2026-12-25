@@ -85,19 +85,6 @@ def test_render_personal_image_compiles_terminfo_sources():
     assert 'tic -x -o /usr/share/terminfo "$source"' in dockerfile
 
 
-def test_render_personal_image_copies_personal_files():
-    dockerfile = render_personal_image_dockerfile(
-        "ghcr.io/speculative/carthage-base:v2",
-        PersonalConfig(
-            image=PersonalImage(
-                files=(PersonalImageFile("/home/jtao/go/bin/ostraka", "/usr/local/bin/ostraka", "0755"),),
-            ),
-        ),
-    )
-
-    assert 'COPY --chmod=0755 ["files/0", "/usr/local/bin/ostraka"]' in dockerfile
-
-
 def test_render_personal_image_installs_codex_agent():
     dockerfile = render_personal_image_dockerfile(
         "ghcr.io/speculative/carthage-base:v2",
@@ -171,27 +158,6 @@ def test_personal_image_hash_tracks_terminfo_source_contents(tmp_path):
     second = personal_image_hash(base_image="base:v2", config=config)
 
     assert second != first
-
-
-def test_personal_image_hash_tracks_copied_file_contents_and_destination(tmp_path):
-    source = tmp_path / "ostraka"
-    source.write_bytes(b"first")
-    config = PersonalConfig(
-        image=PersonalImage(files=(PersonalImageFile(str(source), "/usr/local/bin/ostraka", "0755"),)),
-    )
-
-    first = personal_image_hash(base_image="base:v2", config=config)
-    source.write_bytes(b"second")
-    second = personal_image_hash(base_image="base:v2", config=config)
-    moved = personal_image_hash(
-        base_image="base:v2",
-        config=PersonalConfig(
-            image=PersonalImage(files=(PersonalImageFile(str(source), "/usr/bin/ostraka", "0755"),)),
-        ),
-    )
-
-    assert second != first
-    assert moved != second
 
 
 def test_personal_image_hash_tracks_root_agent_install_commands(monkeypatch):
@@ -348,34 +314,6 @@ def test_build_personal_image_stages_terminfo_source(tmp_path, monkeypatch):
     assert "COPY terminfo/ /tmp/carthage-terminfo/" in staged["dockerfile"]
 
 
-def test_build_personal_image_stages_personal_files(tmp_path, monkeypatch):
-    import subprocess
-
-    source = tmp_path / "ostraka"
-    source.write_bytes(b"binary")
-    staged = {}
-
-    def fake_run(args, **kwargs):
-        context = args[-1]
-        staged["source"] = (Path(context) / "files" / "0").read_bytes()
-        staged["dockerfile"] = (Path(context) / "Dockerfile").read_text()
-        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
-
-    monkeypatch.setattr("carthage.personal_image.subprocess.run", fake_run)
-
-    ok, detail = build_personal_image(
-        base_image="base:v2",
-        target_image="personal:v2",
-        config=PersonalConfig(
-            image=PersonalImage(files=(PersonalImageFile(str(source), "/usr/local/bin/ostraka", "0755"),)),
-        ),
-    )
-
-    assert (ok, detail) == (True, "personal:v2")
-    assert staged["source"] == source.read_bytes()
-    assert 'COPY --chmod=0755 ["files/0", "/usr/local/bin/ostraka"]' in staged["dockerfile"]
-
-
 def test_require_project_personal_image_accepts_expected_from(tmp_path):
     dockerfile = tmp_path / "Dockerfile"
     dockerfile.write_text("FROM carthage-base-personal:v2\n")
@@ -460,13 +398,66 @@ def test_build_personal_image_exports_with_fast_compression_on_containerd(monkey
     assert args[args.index("--output") + 1] == "type=image,name=personal:v2,compression=zstd,compression-level=1"
 
 
-def test_personal_files_come_after_agent_installs():
-    # A changed personal file (e.g. a new ostraka build) must not reinstall agents.
-    dockerfile = render_personal_image_dockerfile(
-        "base:v2",
-        PersonalConfig(
-            agents=PersonalAgents(installed=("claude", "codex"), default="codex"),
-            image=PersonalImage(files=(PersonalImageFile("/x/ostraka", "/usr/local/bin/ostraka", "0755"),)),
-        ),
+def _ostraka_config(source="/x/ostraka", target="/usr/local/bin/ostraka", mode="0755"):
+    return PersonalConfig(image=PersonalImage(files=(PersonalImageFile(source, target, mode),)))
+
+
+def test_personal_files_are_not_in_the_personal_image():
+    # They go on top of each project image instead (render_files_overlay_dockerfile).
+    dockerfile = render_personal_image_dockerfile("base:v2", _ostraka_config())
+    assert "ostraka" not in dockerfile
+    assert personal_image_hash(base_image="base:v2", config=_ostraka_config()) == personal_image_hash(
+        base_image="base:v2", config=PersonalConfig()
     )
-    assert dockerfile.index("# Personal file:") > dockerfile.index("# Agent: codex")
+
+
+def test_files_overlay_copies_personal_files_on_top():
+    from carthage.personal_image import PERSONAL_FILES_HASH_LABEL, render_files_overlay_dockerfile
+
+    dockerfile = render_files_overlay_dockerfile("carthage-proj:project-abc", _ostraka_config())
+
+    assert dockerfile.splitlines()[1] == "FROM carthage-proj:project-abc"
+    assert f'LABEL {PERSONAL_FILES_HASH_LABEL}="' in dockerfile
+    assert 'COPY --chmod=0755 ["files/0", "/usr/local/bin/ostraka"]' in dockerfile
+    # COPY only: the project image's USER, WORKDIR and ENTRYPOINT carry over.
+    assert not any(line.startswith(("USER", "WORKDIR", "ENTRYPOINT", "RUN")) for line in dockerfile.splitlines())
+
+
+def test_personal_files_hash_tracks_contents_and_destination(tmp_path):
+    from carthage.personal_image import personal_files_hash
+
+    assert personal_files_hash(PersonalConfig()) is None
+    source = tmp_path / "ostraka"
+    source.write_bytes(b"one")
+    first = personal_files_hash(_ostraka_config(str(source)))
+    source.write_bytes(b"two")
+    second = personal_files_hash(_ostraka_config(str(source)))
+    moved = personal_files_hash(_ostraka_config(str(source), target="/opt/ostraka"))
+    assert len({first, second, moved}) == 3
+
+
+def test_build_files_overlay_stages_files(tmp_path, monkeypatch):
+    import subprocess
+
+    from carthage.personal_image import build_files_overlay
+
+    source = tmp_path / "ostraka"
+    source.write_bytes(b"binary")
+    staged = {}
+
+    def fake_run(args, **kwargs):
+        context = Path(args[-1])
+        staged["source"] = (context / "files" / "0").read_bytes()
+        staged["args"] = args
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("carthage.personal_image.subprocess.run", fake_run)
+
+    ok, detail = build_files_overlay(
+        base_image="proj:project-abc", target_image="proj:latest", config=_ostraka_config(str(source))
+    )
+
+    assert (ok, detail) == (True, "proj:latest")
+    assert staged["source"] == b"binary"
+    assert staged["args"][:4] == ["docker", "build", "-t", "proj:latest"]
+

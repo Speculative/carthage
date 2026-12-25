@@ -8,7 +8,7 @@ import sys
 import click
 from rich.console import Console
 
-from carthage import compose, image
+from carthage import image, project_image
 from carthage.agents import AgentConfigError, require_agent_profile
 from carthage.config import ConfigError, load_config
 from carthage.personal_config import load_personal_config
@@ -65,19 +65,22 @@ def build(no_cache: bool, pull: bool) -> None:
 
     console.print(f"[cyan]building[/cyan] {cfg.project_image_repo}…")
     try:
-        compose.build_service(cfg, no_cache=no_cache)
+        new_hash, _ = project_image.build(
+            cfg, load_personal_config().config, force=True, no_cache=no_cache
+        )
     except subprocess.CalledProcessError as exc:
         console.print(f"[red]build failed[/red] (exit {exc.returncode})")
         sys.exit(exc.returncode)
+    except project_image.ProjectImageError as exc:
+        console.print(f"[red]build failed:[/red] {exc}")
+        sys.exit(1)
 
-    # Recompute the hash post-build, now that the base image is definitely
-    # pulled (so RepoDigests will be populated).
-    new_hash = image.compute_expected_hash(cfg)
     image.write_last_build_hash(cfg, new_hash)
 
     ok, detail = image.tag_built_service_image(cfg, new_hash)
     if ok:
         console.print(f"[green]tagged[/green] {detail}")
+        project_image.prune_stale_tags(cfg, keep_hash=new_hash)
     else:
         console.print(
             f"[yellow]warning:[/yellow] could not tag image as "

@@ -240,3 +240,52 @@ apt_packages = ["shellcheck"]
 
     r = _docker_exec(container_id, "which", "shellcheck")
     assert r.returncode == 0, f"shellcheck missing: stdout={r.stdout} stderr={r.stderr}"
+
+
+@pytest.mark.project_fixture("py-http-server")
+def test_changed_personal_file_is_layered_on_cached_project_image(
+    base_image, project_dir, compose_project_name, docker_cleanup, personal_e2e
+):
+    home, repo = personal_e2e
+    _use_personal_image(project_dir, repo)
+    tool = home / "tool.sh"
+    tool.write_text("#!/bin/sh\necho v1\n")
+    carthage_home = home / ".carthage"
+    carthage_home.mkdir()
+    (carthage_home / "config.toml").write_text(
+        f"""
+[carthage]
+schema_version = 1
+
+[[image.files]]
+source = "{tool}"
+target = "/usr/local/bin/e2e-tool"
+mode = "0755"
+"""
+        + _agent_config_block()
+    )
+
+    r = run_carthage("up", cwd=project_dir, env=_env(home, repo))
+    assert r.returncode == 0, f"carthage up failed:\nstdout={r.stdout}\nstderr={r.stderr}"
+    r = _docker_exec(_dev_container_id(compose_project_name), "e2e-tool")
+    assert (r.returncode, r.stdout) == (0, "v1\n")
+
+    # Only the file changes: the project layers are reused, not rebuilt.
+    tool.write_text("#!/bin/sh\necho v2\n")
+    r = run_carthage("up", cwd=project_dir, env=_env(home, repo))
+    assert r.returncode == 0, f"carthage up failed:\nstdout={r.stdout}\nstderr={r.stderr}"
+    assert "project layers current" in r.stdout
+    container_id = _dev_container_id(compose_project_name)
+    r = _docker_exec(container_id, "e2e-tool")
+    assert (r.returncode, r.stdout) == (0, "v2\n")
+    # The overlay keeps the image's runtime user and working directory.
+    # (Compare config, not `id -un`: under rootless Docker carthage is UID 0.)
+    r = subprocess.run(
+        ["docker", "inspect", "--format", "{{.Config.User}} {{.Config.WorkingDir}}", container_id],
+        capture_output=True, text=True,
+    )
+    assert r.stdout.split() == ["carthage", "/workspace"]
+
+    r = run_carthage("up", cwd=project_dir, env=_env(home, repo))
+    assert r.returncode == 0
+    assert "image current" in r.stdout

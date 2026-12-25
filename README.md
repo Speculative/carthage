@@ -117,6 +117,7 @@ project_slug     = "my-project"
 There are several upgrade paths because the three artifacts (CLI, base image, in-project templates) are consumed independently. A typical full upgrade does steps 1–4; step 5 is only needed across major versions.
 
 1. **CLI** — `uv tool upgrade carthage-cli`. Installs the new CLI binary on the host.
+   CLI upgrades only rebuild the personal image when they change what goes into it.
 2. **Skills** — `carthage fortify`. Re-installs `~/.carthage/skills/carthage-annex` from the new wheel and refreshes agent discovery links. Required after every CLI upgrade; not automatic.
 3. **Per-project templates** — in each annexed project, run `/carthage-annex --upgrade` from an agent session. The skill reads its bundled `CHANGELOG.md`, surfaces every entry newer than the project's `template_version`, then proposes file-by-file diffs against your committed `.carthage/`. This is how an existing project picks up template changes (new mounts, new env vars, new hardening defaults). Without this step, your committed compose file stays frozen at whatever template was current when you originally annexed.
 4. **Base image, within a major** — `carthage build --pull` from the project root. The `:v2` tag on GHCR moves forward as we publish minor/patch base-image releases (e.g., new tooling, default config files); `--pull` refreshes that published base, rebuilds the local personal base when the project uses it, then rebuilds the project image. Without `--pull` you stay on whatever base digest is cached locally.
@@ -187,8 +188,11 @@ disable = ["notes"]
 `carthage fortify` builds a local `carthage-base-personal:v2` image from the
 published Carthage base, installs `[image].apt_packages`, compiles
 `[image].terminfo_files`, and installs the configured `[agents].installed` agent
-CLIs into that personal layer. It copies each `[[image.files]]` entry to its
-declared target and mode. `[launch].command` controls the foreground
+CLIs into that personal layer. Each `[[image.files]]` entry is copied to its
+declared target and mode in a thin layer on top of each project image rather
+than into the personal image, so a changed file (say, a new ostraka build)
+costs each project one quick copy on its next `carthage up` instead of a full
+rebuild. Project build steps therefore can't use those files. `[launch].command` controls the foreground
 application in the main tmux window; it does not change which agent CLIs are
 installed or which agent credentials are mounted. Newly annexed projects
 inherit from this local personal image. Re-run `carthage fortify` after changing

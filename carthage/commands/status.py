@@ -19,7 +19,7 @@ import click
 from rich.console import Console
 from rich.table import Table
 
-from carthage import CURRENT_TEMPLATE_VERSION, annex_template_is_outdated, compose, image
+from carthage import CURRENT_TEMPLATE_VERSION, annex_template_is_outdated, compose, image, project_image
 from carthage.agents import DEFAULT_TMUX_SESSION, AgentConfigError
 from carthage.config import ConfigError, load_config
 from carthage.launch import resolve_launch
@@ -178,7 +178,7 @@ def _status_current() -> None:
 
     # Image freshness
     try:
-        expected = image.compute_expected_hash(cfg)
+        expected = project_image.expected_hash(cfg)
         last = image.read_last_build_hash(cfg)
         have = image.local_image_exists(cfg.project_image_repo, expected)
         if have and last == expected:
