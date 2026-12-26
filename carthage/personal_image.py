@@ -80,9 +80,15 @@ def personal_image_hash(*, base_image: str, config: PersonalConfig) -> str:
     fingerprints below capture the build-context files it copies in. The
     CLI version is deliberately absent: a release that doesn't change what
     the image contains must not force every project to rebuild.
+
+    The base image's digest is included because the Dockerfile names it
+    only by tag (`:v2`), which CI republishes whenever `base/` changes; a
+    new base must reach the personal image. (`up` and `fortify` pull the
+    base first, so the local digest is the published one.)
     """
     payload = {
-        "schema": 2,
+        "schema": 3,
+        "base_image_digest": image.get_base_image_digest(base_image),
         "dockerfile": _render_dockerfile(base_image, config, label_hash=None),
         "web_runtime": (
             {name: hashlib.sha256(content).hexdigest()

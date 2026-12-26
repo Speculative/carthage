@@ -28,6 +28,7 @@ def rootful_identity(monkeypatch):
     monkeypatch.setattr("carthage.daemon.uses_containerd_image_store", lambda: False)
     monkeypatch.setattr("carthage.personal_image.buildx_missing", lambda: None)
     monkeypatch.setattr("carthage.daemon.buildx_missing", lambda: None)
+    monkeypatch.setattr("carthage.image.get_base_image_digest", lambda ref: f"{ref}@sha256:fixed")
 
 
 def test_personal_image_ref_defaults_to_expected_tag():
@@ -514,3 +515,13 @@ def test_buildx_missing_detects_plugin(monkeypatch):
         )
         assert real_buildx_missing() == expected
     real_buildx_missing.cache_clear()
+
+
+def test_hash_tracks_base_image_digest(monkeypatch):
+    # CI republishes :v2 under the same tag; a new build must invalidate
+    # the personal image even though its Dockerfile text is unchanged.
+    config = PersonalConfig()
+    monkeypatch.setattr("carthage.image.get_base_image_digest", lambda ref: "base@sha256:old")
+    old = personal_image_hash(base_image="base:v2", config=config)
+    monkeypatch.setattr("carthage.image.get_base_image_digest", lambda ref: "base@sha256:new")
+    assert personal_image_hash(base_image="base:v2", config=config) != old

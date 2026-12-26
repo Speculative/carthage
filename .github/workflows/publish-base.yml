@@ -5,6 +5,12 @@ name: Publish carthage-base to GHCR
 #   - the major             (v1)
 #   - latest
 # Multi-arch (amd64 + arm64) from day one.
+#
+# Rebuilds only when base/ changed since the commit the published major tag
+# was built from. Rebuilding is never byte-identical (fresh apt packages,
+# timestamps), and a new digest under the major tag makes every personal
+# image and project rebuild, so a release that doesn't touch base/ only
+# adds its version tag to the existing image.
 
 on:
   push:
@@ -26,6 +32,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Full history, to compare base/ with the published image's commit.
+          fetch-depth: 0
 
       - name: Derive version tags
         id: tags
@@ -60,7 +69,41 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Check whether base/ changed since the published image
+        id: changed
+        env:
+          IMAGE: ${{ steps.tags.outputs.image }}
+          MAJOR: ${{ steps.tags.outputs.major }}
+        run: |
+          published="$(
+            docker buildx imagetools inspect "$IMAGE:$MAJOR" --format '{{json .Image}}' 2>/dev/null \
+              | python3 -c '
+          import json, sys
+          image = json.load(sys.stdin)
+          configs = image.values() if "config" not in image else [image]
+          revisions = {c["config"].get("Labels", {}).get("org.opencontainers.image.revision", "") for c in configs}
+          print(revisions.pop() if len(revisions) == 1 else "")
+          ' 2>/dev/null || true
+          )"
+          if [ -n "$published" ] \
+            && git cat-file -e "$published^{commit}" 2>/dev/null \
+            && [ "$(git rev-parse "$published:base")" = "$(git rev-parse HEAD:base)" ]; then
+            echo "base/ unchanged since $published; reusing $IMAGE:$MAJOR"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "base/ changed (or no comparable published image); rebuilding"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Tag the existing image with this version
+        if: steps.changed.outputs.build == 'false'
+        run: |
+          docker buildx imagetools create \
+            -t "${{ steps.tags.outputs.image }}:${{ steps.tags.outputs.version }}" \
+            "${{ steps.tags.outputs.image }}:${{ steps.tags.outputs.major }}"
+
       - name: Build and push
+        if: steps.changed.outputs.build == 'true'
         uses: docker/build-push-action@v5
         with:
           context: ./base
@@ -74,6 +117,8 @@ jobs:
           # OCI standard image labels — readable from `docker image inspect`.
           # The CLI reads `org.opencontainers.image.version` to detect when a
           # running container's base image is older than what's now pulled.
+          # A reused image keeps the version and revision it was built at;
+          # the check above compares base/ against that revision.
           labels: |
             org.opencontainers.image.version=${{ steps.tags.outputs.semver }}
             org.opencontainers.image.revision=${{ github.sha }}
