@@ -57,8 +57,33 @@ def uses_containerd_image_store() -> bool:
 def image_output(name: str | None = None) -> str | None:
     """BuildKit `--output` value that exports with fast compression, or None
     when the image store doesn't compress (the classic store) and the
-    default output is already fine."""
-    if not uses_containerd_image_store():
+    default output is already fine (or there is no BuildKit to take it)."""
+    if not uses_containerd_image_store() or buildx_missing() is not None:
         return None
     target = f",name={name}" if name else ""
     return f"type=image{target},{LAYER_COMPRESSION}"
+
+
+BUILDX_MISSING = (
+    "docker buildx plugin not found, so images build with Docker's legacy "
+    "builder: no shared apt cache, and projects whose Dockerfile uses "
+    "BuildKit features (template 4's cache mounts) won't build. Install "
+    "`docker-buildx` (Arch) or `docker-buildx-plugin` (Debian/Ubuntu/Fedora)."
+)
+
+
+@lru_cache(maxsize=1)
+def buildx_missing() -> str | None:
+    """What's lost without BuildKit here, or None when it is available.
+
+    Without the buildx plugin `docker build` silently uses the legacy
+    builder, which rejects `RUN --mount` and `COPY --chmod`.
+    """
+    try:
+        result = subprocess.run(
+            ['docker', 'buildx', 'version'],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return BUILDX_MISSING
+    return None if result.returncode == 0 else BUILDX_MISSING

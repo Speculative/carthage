@@ -24,6 +24,7 @@ def calls(monkeypatch):
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(compose.subprocess, "run", fake_run)
+    monkeypatch.setattr("carthage.daemon.buildx_missing", lambda: None)
     return recorded
 
 
@@ -56,3 +57,10 @@ def test_bake_passes_no_cache(monkeypatch, calls):
     compose.build_service(_Cfg(), no_cache=True)
 
     assert "--no-cache" in calls[0]
+
+
+def test_without_buildx_falls_back_to_compose_build(monkeypatch, calls):
+    monkeypatch.setattr("carthage.daemon.uses_containerd_image_store", lambda: True)
+    monkeypatch.setattr("carthage.daemon.buildx_missing", lambda: "missing")
+    compose.build_service(_Cfg())
+    assert calls[-1][:2] == ["docker", "compose"]

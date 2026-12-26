@@ -1,5 +1,7 @@
 import os
 import pytest
+
+from carthage.daemon import buildx_missing as real_buildx_missing
 from pathlib import Path
 
 from carthage.personal_config import PersonalAgents, PersonalConfig, PersonalImage, PersonalImageFile
@@ -24,6 +26,8 @@ def rootful_identity(monkeypatch):
     # must not change Dockerfile expectations or introduce real Docker calls.
     monkeypatch.setattr("carthage.daemon.docker_security_options", lambda: ())
     monkeypatch.setattr("carthage.daemon.uses_containerd_image_store", lambda: False)
+    monkeypatch.setattr("carthage.personal_image.buildx_missing", lambda: None)
+    monkeypatch.setattr("carthage.daemon.buildx_missing", lambda: None)
 
 
 def test_personal_image_ref_defaults_to_expected_tag():
@@ -461,3 +465,52 @@ def test_build_files_overlay_stages_files(tmp_path, monkeypatch):
     assert staged["source"] == b"binary"
     assert staged["args"][:4] == ["docker", "build", "-t", "proj:latest"]
 
+
+
+def test_without_buildx_dockerfiles_avoid_buildkit_only_syntax(monkeypatch):
+    from carthage.daemon import BUILDX_MISSING
+    from carthage.web import WebAccess
+    from carthage.personal_image import render_files_overlay_dockerfile
+
+    monkeypatch.setattr("carthage.personal_image.buildx_missing", lambda: BUILDX_MISSING)
+    config = PersonalConfig(
+        image=PersonalImage(
+            apt_packages=("fzf",),
+            files=(PersonalImageFile("/bin/true", "/usr/local/bin/t", "0755"),),
+        ),
+        agents=PersonalAgents(installed=("codex",), default="codex"),
+        web=WebAccess("tunnel.example.com", "agents.example.com", "/nonexistent"),
+    )
+    for dockerfile in (
+        render_personal_image_dockerfile("carthage-base:v2", config),
+        render_files_overlay_dockerfile("project:latest", config),
+    ):
+        assert "--mount" not in dockerfile
+        assert "--chmod" not in dockerfile
+    personal = render_personal_image_dockerfile("carthage-base:v2", config)
+    assert "fzf && rm -rf /var/lib/apt/lists/*" in personal
+    assert "docker-clean" not in personal
+
+
+def test_staged_personal_files_carry_their_mode(tmp_path):
+    from carthage.personal_image import _copy_image_files
+
+    source = tmp_path / "tool"
+    source.write_text("x")
+    source.chmod(0o600)
+    _copy_image_files(tmp_path, (PersonalImageFile(str(source), "/usr/local/bin/tool", "0755"),))
+    assert (tmp_path / "files" / "0").stat().st_mode & 0o777 == 0o755
+
+def test_buildx_missing_detects_plugin(monkeypatch):
+    import subprocess as sp
+
+    from carthage import daemon
+
+    for code, expected in ((0, None), (1, daemon.BUILDX_MISSING)):
+        real_buildx_missing.cache_clear()
+        monkeypatch.setattr(
+            daemon.subprocess, "run",
+            lambda *a, code=code, **k: sp.CompletedProcess(a, code, "", ""),
+        )
+        assert real_buildx_missing() == expected
+    real_buildx_missing.cache_clear()

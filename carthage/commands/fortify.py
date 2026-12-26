@@ -24,6 +24,7 @@ from rich.console import Console
 
 from carthage import BASE_IMAGE_REPO, EXPECTED_BASE_IMAGE_TAG, __version__
 from carthage import image as base_image
+from carthage.daemon import buildx_missing
 from carthage.agents import (
     AgentConfigError,
     AgentProfile,
@@ -71,6 +72,14 @@ def _check_compose_v2() -> tuple[bool, str]:
         )
     first = r.stdout.strip().splitlines()[:1]
     return True, first[0] if first else "ok"
+
+
+def _check_buildx() -> tuple[bool, str]:
+    # Not fatal: personal images fall back to the legacy builder.
+    missing = buildx_missing()
+    if missing is not None:
+        return True, f"[yellow]{missing}[/yellow]"
+    return True, "BuildKit available"
 
 
 def _check_agent_auth(profile: AgentProfile) -> tuple[bool, str]:
@@ -196,6 +205,8 @@ def fortify(force: bool, rebuild_personal: bool) -> None:
     if ok:
         ok2, detail2 = _check_compose_v2()
         rows.append(("docker compose v2", ok2, detail2))
+        ok3, detail3 = _check_buildx()
+        rows.append(("docker buildx", ok3, detail3))
 
     personal = load_personal_config()
     rows.append(("personal config", True, describe_personal_config(personal)))
